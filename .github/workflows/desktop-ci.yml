@@ -1,0 +1,33 @@
+name: MIDCRUSH AI Desktop CI
+
+on:
+  push:
+    branches: [main, "midcrush/**"]
+    paths:
+      - "desktop/**"
+      - ".github/workflows/desktop-ci.yml"
+  pull_request:
+    paths:
+      - "desktop/**"
+      - ".github/workflows/desktop-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64 - syntax and screen geometry
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Compile all Python modules
+        run: python -m compileall -q .
+      - name: Test multi-monitor screen geometry
+        run: python -m unittest discover -s tests -v
