@@ -808,6 +808,17 @@ class JarvisLive:
                 routines.session_awake()
             except Exception as e:
                 print(f"[Routines] could not release startup greeting: {e}")
+        elif (not self._briefing_sent and get_brief_enabled()
+              and getattr(self, "session", None) and getattr(self, "_loop", None)):
+            # Preserve the legacy briefing fallback if the routines engine
+            # could not be loaded for this session.
+            self._briefing_sent = True
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    self._send_startup_briefing(), self._loop)
+            except Exception as e:
+                self._briefing_sent = False
+                print(f"[Briefing] could not schedule first greeting: {e}")
         if not self.ui.muted:
             self.ui.set_state("LISTENING")
         self.ui.write_log(f"SYS: Awake — {reason}.")
