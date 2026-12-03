@@ -38,9 +38,7 @@ def routines_path() -> Path:
 
 
 def seed_defaults(engine, brief_enabled: bool) -> None:
-    """Create the built-in routines once, from the settings the app had."""
-    if engine.seeded:
-        return
+    """Create any missing built-in routines without overwriting saved choices."""
     if engine.find_builtin("briefing") is None:
         engine.add(name="Opening briefing", kind="builtin", builtin="briefing",
                    trigger={"type": "startup"}, system=True, enabled=bool(brief_enabled),
@@ -54,7 +52,8 @@ def seed_defaults(engine, brief_enabled: bool) -> None:
                    trigger={"type": "time", "rule": {"type": "interval", "minutes": 30,
                                                      "start": "00:00", "end": "23:59"}},
                    system=True, quiet=True)
-    engine.mark_seeded()
+    if not engine.seeded:
+        engine.mark_seeded()
 
 
 def attach(host, log=print):
