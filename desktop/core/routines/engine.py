@@ -149,12 +149,22 @@ class RoutineEngine:
 
     def session_started(self, awake: bool) -> None:
         """The assistant connected. Only the first connect of a run counts as
-        starting: a reconnect is not a new morning. Coming up asleep (wake-word
-        mode) skips the startup routines — a briefing then would be talking in
-        its sleep."""
-        if self._session_at is None:
-            self._session_at = self._mono()
-            self._startup_awake = bool(awake)
+        starting: a reconnect is not a new morning. In wake-word mode, an
+        asleep session defers its startup greeting until the first real wake."""
+        with self._lock:
+            if self._session_at is None:
+                self._session_at = self._mono()
+            self._startup_awake = self._startup_awake or bool(awake)
+        self._wake.set()
+
+    def session_awake(self) -> None:
+        """The user has activated the assistant; release any deferred startup routine."""
+        with self._lock:
+            if not self._startup_awake:
+                self._startup_awake = True
+                # The three-minute readiness window begins when the user first
+                # wakes the assistant, not while it was deliberately asleep.
+                self._session_at = self._mono()
         self._wake.set()
 
     def _loop(self) -> None:
@@ -327,8 +337,10 @@ class RoutineEngine:
                 if r["id"] in self._startup_done or self._session_at is None:
                     continue
                 if not self._startup_awake:
-                    self._startup_done.add(r["id"])
-                elif ready:
+                    # Wake-word mode is intentionally asleep. Keep the opening
+                    # greeting pending until the user wakes the assistant.
+                    continue
+                if ready:
                     self._startup_done.add(r["id"])
                     self._fire(r)
                 elif self._mono() - self._session_at > STARTUP_WINDOW:
@@ -420,5 +432,6 @@ class RoutineEngine:
         return (f"[ROUTINE '{r['name']}' — set up by the user earlier; nobody asked just now]\n"
                 f"It is {dt.strftime('%A %d %B %Y, %H:%M')} for the user.\n"
                 f"{r['text']}\n"
-                "Do it now. Speak to the user in their own language, and use your tools if the "
-                "instruction needs them. Keep it brief unless it asks for detail.")
+                "Do it now. Speak in English unless the user has explicitly commanded a "
+                "different response language, and use your tools if the instruction needs them. "
+                "Keep it brief unless it asks for detail.")
