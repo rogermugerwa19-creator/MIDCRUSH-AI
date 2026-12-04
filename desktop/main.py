@@ -672,6 +672,8 @@ class JarvisLive:
         self._turn_done_event: asyncio.Event | None = None
         self._dashboard     = None
         self._briefing_sent    = False          # morning briefing fires once per process
+        self._first_wake_greeting_sent = False   # one greeting per app launch, on first wake
+        self._first_wake_greeting_lock = threading.Lock()
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
@@ -826,6 +828,68 @@ class JarvisLive:
         if not self.ui.muted:
             self.ui.set_state("LISTENING")
         self.ui.write_log(f"SYS: Awake — {reason}.")
+        # When wake-word mode is active, greet on the first wake only. Later
+        # wake-ups return straight to listening without repeating the greeting.
+        self._queue_first_wake_greeting()
+
+    def _queue_first_wake_greeting(self) -> None:
+        """Schedule one short greeting after the first wake of this app run."""
+        loop = getattr(self, "_loop", None)
+        if (not self._wake_enabled or not self.session or loop is None
+                or not loop.is_running()):
+            return
+        with self._first_wake_greeting_lock:
+            if self._first_wake_greeting_sent:
+                return
+            self._first_wake_greeting_sent = True
+        try:
+            future = asyncio.run_coroutine_threadsafe(
+                self._send_first_wake_greeting(), loop
+            )
+        except Exception as e:
+            with self._first_wake_greeting_lock:
+                self._first_wake_greeting_sent = False
+            print(f"[Greeting] Could not schedule first greeting: {e}")
+            return
+
+        def _check_greeting(done):
+            try:
+                done.result()
+            except Exception as e:
+                with self._first_wake_greeting_lock:
+                    self._first_wake_greeting_sent = False
+                print(f"[Greeting] First greeting failed: {e}")
+
+        future.add_done_callback(_check_greeting)
+
+    async def _send_first_wake_greeting(self) -> None:
+        """Speak one time-appropriate greeting, once per application launch."""
+        if not self.session:
+            raise RuntimeError("No live session is available for the first greeting.")
+        hour = datetime.now().hour
+        if 5 <= hour < 12:
+            salutation = "Good morning"
+        elif 12 <= hour < 17:
+            salutation = "Good afternoon"
+        else:
+            # The early hours are treated as evening, matching the user's
+            # preferred greeting rather than saying 'Good morning' at 1 AM.
+            salutation = "Good evening"
+        greeting = f"{salutation}, sir."
+        await self.session.send_client_content(
+            turns={
+                "role": "user",
+                "parts": [{
+                    "text": (
+                        "This is your one-time opening greeting for this app launch. "
+                        f"Say exactly: '{greeting}' Say nothing before or after it. "
+                        "Do not announce news, ask a question, or repeat this greeting "
+                        "after later wake-ups or reconnections."
+                    )
+                }],
+            },
+            turn_complete=True,
+        )
 
     def sleep(self, reason: str = "timeout") -> None:
         if not self._awake:
@@ -2858,10 +2922,21 @@ class JarvisLive:
                             self.ui.write_log(
                                 "SYS: Wake word could not start — listening normally instead. "
                                 "Turn WAKE WORD off and on in CONTROLS to set it up again.")
-                    if self._wake_enabled and wake_ok and (first_connect or not self._awake):
+                    if self._wake_enabled and not wake_ok:
+                        # Privacy-first fallback: never stream microphone audio
+                        # to Gemini when local wake recognition is unavailable.
                         self._awake = False
                         self.ui.set_state("SLEEPING")
-                        self.ui.write_log("SYS: MIDCRUSH AI online — sleeping. Say 'Hey Jarvis' to wake me.")
+                        self.ui.write_log(
+                            "SYS: Wake-word recognition is unavailable. Install or enable "
+                            "WAKE WORD in CONTROLS; microphone audio is not being streamed."
+                        )
+                    elif self._wake_enabled and (first_connect or not self._awake):
+                        self._awake = False
+                        self.ui.set_state("SLEEPING")
+                        self.ui.write_log(
+                            "SYS: MIDCRUSH AI online — sleeping. Say 'Hey Jarvis' to wake me."
+                        )
                     else:
                         self._awake = True
                         self.ui.set_state("LISTENING")
