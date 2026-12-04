@@ -2610,16 +2610,35 @@ class MainWindow(QMainWindow):
                 self._wake_dl_sig.emit(ok, msg)
             threading.Thread(target=_work, daemon=True).start()
             return
-        # Already downloaded → just flip enabled/disabled through JarvisLive.
-        if self.on_wake_toggle:
+        # Load/start the model away from Qt. The first ONNX initialisation can
+        # take a moment; keeping it on a worker means the whole interface stays
+        # responsive while voice recognition becomes ready.
+        enable = not bool(st["enabled"])
+        self._wake_btn.setEnabled(False)
+        self._wake_btn.setText(
+            "⏳  STARTING VOICE RECOGNITION…" if enable else "⏳  TURNING WAKE WORD OFF…"
+        )
+
+        def _work():
             try:
-                self.on_wake_toggle(not st["enabled"])
-            except Exception:
-                pass
-        self._refresh_wake_btns()
+                if not self.on_wake_toggle:
+                    raise RuntimeError("Wake-word control is not connected.")
+                result = self.on_wake_toggle(enable)
+                if result == "need_download":
+                    ok, msg = False, "Wake-word model is not installed yet."
+                elif result == "failed":
+                    ok, msg = False, "Wake-word model could not be started."
+                else:
+                    ok = True
+                    msg = "Voice recognition is ready." if enable else "Wake word is off."
+            except Exception as e:
+                ok, msg = False, str(e)
+            self._wake_dl_sig.emit(ok, msg)
+
+        threading.Thread(target=_work, daemon=True, name="wake-word-toggle").start()
 
     def _on_wake_install_done(self, ok: bool, msg: str):
-        self._log_sig.emit(f"SYS: {'Wake word ready.' if ok else 'Wake word setup failed: ' + msg}")
+        self._log_sig.emit(f"SYS: {msg}" if ok else f"SYS: Wake word setup failed: {msg}")
         self._refresh_wake_btns()
 
     def _tap_wake_manual(self):
