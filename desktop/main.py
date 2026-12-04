@@ -677,6 +677,23 @@ class JarvisLive:
         self._last_user_speech = time.monotonic()  # updated on every user utterance
         self._session_log: list[str] = []          # conversation turns for end-of-session summary
 
+        # Wake-word state is created early so its model can load in the background
+        # while actions and plugins are discovered. This avoids making the first
+        # activation wait for ONNX Runtime on the UI thread.
+        self._wake_enabled = get_wake_word_enabled()
+        self._awake = not self._wake_enabled
+        self._wake_detector: WakeWordDetector | None = None
+        self._wake_start_lock = threading.Lock()
+        self._wake_sleep_timeout = WAKE_SLEEP_TIMEOUT
+        self._wake_loader_thread = None
+        if self._wake_enabled:
+            self._wake_loader_thread = threading.Thread(
+                target=self._warm_saved_wake_word,
+                daemon=True,
+                name="WakeWordWarmup",
+            )
+            self._wake_loader_thread.start()
+
         self._enhanced_live = True  # proactive audio; auto-disabled if the server rejects it
         self._tuned_live    = True  # turn-taking / media / thinking knobs; same fallback
 
@@ -749,14 +766,6 @@ class JarvisLive:
         except Exception as e:
             print(f"[Routines] unavailable, using the fixed schedules: {e}")
 
-        # ── Wake word ────────────────────────────────────────────────────────
-        # _awake gates the mic (see _listen_audio) and the background speakers.
-        # It is True whenever wake word is OFF, so default behaviour is unchanged.
-        self._wake_enabled     = get_wake_word_enabled()
-        self._awake            = not self._wake_enabled
-        self._wake_detector: WakeWordDetector | None = None
-        self._wake_sleep_timeout = WAKE_SLEEP_TIMEOUT
-
         # Restore the saved push-to-talk preference. Doing it here rather than
         # in __init__ means the hotkey thread only exists once there is a
         # session to talk to.
@@ -781,16 +790,29 @@ class JarvisLive:
         return {"enabled": self._wake_enabled, "awake": self._awake, "ready": ready}
 
     def _ensure_wake_detector(self) -> bool:
-        """Load the detector once (model loads on first start). Idempotent."""
-        if self._wake_detector is None:
-            self._wake_detector = WakeWordDetector(
-                on_detect=self._on_wake_detected,
-                logger=lambda m: print(f"[Wake] {m}"),
-                notify=lambda m: self.ui.write_log(f"SYS: {m}"),
-            )
-        if not self._wake_detector.ready:
-            return self._wake_detector.start()
-        return True
+        """Load the local wake model once, serialised against startup warm-up."""
+        with self._wake_start_lock:
+            if not self._wake_enabled:
+                return False
+            if self._wake_detector is None:
+                self._wake_detector = WakeWordDetector(
+                    on_detect=self._on_wake_detected,
+                    logger=lambda m: print(f"[Wake] {m}"),
+                    notify=lambda m: self.ui.write_log(f"SYS: {m}"),
+                )
+            if not self._wake_detector.ready:
+                return self._wake_detector.start()
+            return True
+
+    def _warm_saved_wake_word(self) -> None:
+        """Prepare the saved wake-word model off the UI thread during startup."""
+        try:
+            if self._wake_enabled and self._ensure_wake_detector():
+                self.ui.write_log("SYS: Voice recognition is ready.")
+            elif self._wake_enabled:
+                self.ui.write_log("SYS: Voice recognition could not be started.")
+        except Exception as e:
+            print(f"[Wake] Startup warm-up failed: {e}")
 
     def _on_wake_detected(self) -> None:
         """Called from the detector thread when 'Hey Jarvis' is heard."""
@@ -851,6 +873,9 @@ class JarvisLive:
         else:
             self._wake_enabled = False
             save_wake_word_enabled(False)
+            with self._wake_start_lock:
+                if self._wake_detector is not None:
+                    self._wake_detector.stop()
             self.wake(reason="wake word disabled")
             return "disabled"
 
