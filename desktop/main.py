@@ -749,13 +749,12 @@ class JarvisLive:
         except Exception as e:
             print(f"[Routines] unavailable, using the fixed schedules: {e}")
 
-        # ── Wake word ────────────────────────────────────────────────────────
-        # _awake gates the mic (see _listen_audio) and the background speakers.
-        # It is True whenever wake word is OFF, so default behaviour is unchanged.
-        self._wake_enabled     = get_wake_word_enabled()
-        self._awake            = not self._wake_enabled
+        # Wake-word locking is disabled. Keep normal microphone speech input active.
+        self._wake_enabled = False
+        self._awake = True
         self._wake_detector: WakeWordDetector | None = None
         self._wake_sleep_timeout = WAKE_SLEEP_TIMEOUT
+        save_wake_word_enabled(False)
 
         # Restore the saved push-to-talk preference. Doing it here rather than
         # in __init__ means the hotkey thread only exists once there is a
@@ -835,33 +834,16 @@ class JarvisLive:
     # ── Wake word: UI callbacks (called from the Qt thread) ──────────────────
 
     def _ui_wake_toggle(self, enable: bool) -> str:
-        """Enable/disable wake word from the settings UI. Returns a status token:
-        'enabled' | 'disabled' | 'need_download'."""
-        if enable:
-            if not wake_is_ready():
-                return "need_download"
-            self._wake_enabled = True
-            save_wake_word_enabled(True)
-            if not self._ensure_wake_detector():
-                self.ui.write_log("SYS: Wake word is on, but the detector could not start — "
-                                  "listening normally.")
-                return "enabled"
-            self.sleep(reason="wake word enabled")
-            return "enabled"
-        else:
-            self._wake_enabled = False
-            save_wake_word_enabled(False)
-            self.wake(reason="wake word disabled")
-            return "disabled"
+        """Keep wake-word locking disabled; normal voice input remains available."""
+        self._wake_enabled = False
+        self._awake = True
+        save_wake_word_enabled(False)
+        return "disabled"
 
     def _ui_wake_manual(self) -> None:
-        """Manual sleep/wake button in the UI."""
-        if not self._wake_enabled:
-            return
-        if self._awake:
-            self.sleep(reason="you tapped sleep")
-        else:
-            self.wake(reason="you tapped wake")
+        """Wake-word sleep controls are disabled; the assistant stays awake."""
+        self._wake_enabled = False
+        self._awake = True
 
     def _ui_wake_install(self) -> tuple[bool, str]:
         """Download openwakeword + the model (runs in a UI worker thread)."""
