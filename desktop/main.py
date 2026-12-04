@@ -801,24 +801,6 @@ class JarvisLive:
             return
         self._awake = True
         self._last_user_speech = time.monotonic()   # start the auto-sleep clock now
-        # Wake-word and manual activation release the deferred opening greeting.
-        routines = getattr(self, "_routines", None)
-        if routines is not None:
-            try:
-                routines.session_awake()
-            except Exception as e:
-                print(f"[Routines] could not release startup greeting: {e}")
-        elif (not self._briefing_sent and get_brief_enabled()
-              and getattr(self, "session", None) and getattr(self, "_loop", None)):
-            # Preserve the legacy briefing fallback if the routines engine
-            # could not be loaded for this session.
-            self._briefing_sent = True
-            try:
-                asyncio.run_coroutine_threadsafe(
-                    self._send_startup_briefing(), self._loop)
-            except Exception as e:
-                self._briefing_sent = False
-                print(f"[Briefing] could not schedule first greeting: {e}")
         if not self.ui.muted:
             self.ui.set_state("LISTENING")
         self.ui.write_log(f"SYS: Awake — {reason}.")
@@ -1008,8 +990,7 @@ class JarvisLive:
         self.plugin_say(
             "[REMINDER — the user asked earlier to be reminded of this now]\n"
             f"{text}\n"
-            "Remind them now, briefly, in English unless they explicitly requested another "
-            "response language. Do not call any tools."
+            "Remind them now, briefly, in the language they speak with you. Do not call any tools."
         )
 
     def _routine_builtin(self, name: str, options: dict) -> None:
@@ -1314,7 +1295,8 @@ class JarvisLive:
             # Holding the key is also a way to wake it, so push-to-talk works
             # without having to say the wake word first.
             if self._wake_enabled and not self._awake:
-                self.wake(reason="push-to-talk")
+                self._awake = True
+                self._last_user_speech = time.monotonic()
         # Releasing the key ends the turn. On Live the server works that out from
         # the audio; a local pipeline has no server, so the release IS the
         # signal — which is also why it is the more reliable of the two ways to
@@ -2253,12 +2235,16 @@ class JarvisLive:
                     shown on the UI content panel. Waits for turn_complete event
                     instead of a fixed sleep so there is no unnecessary gap.
         """
-        now = datetime.now().astimezone()
-        hour = now.hour
-        salutation = ("Good morning" if 5 <= hour < 12 else
-                      "Good afternoon" if 12 <= hour < 17 else
-                      "Good evening")
-        time_str = now.strftime("%I:%M %p")
+        memory   = load_memory()
+        identity = memory.get("identity", {})
+
+        def _val(k: str) -> str:
+            e = identity.get(k, {})
+            return (e.get("value", "") if isinstance(e, dict) else str(e)).strip()
+
+        lang = _val("language")
+        name = _val("name")
+        time_str = datetime.now().strftime("%H:%M")
 
         # What the briefing covers is the routine's to say (core/routines): the
         # news and its topic, and anything the user added to it. No options is
@@ -2278,8 +2264,13 @@ class JarvisLive:
             return
 
         # ── Phase 1: instant greeting ─────────────────────────────────────────
-        # English is the default. Ambient speech and remembered language do not
-        # change the opening greeting.
+        # The briefing fires before the user has said anything, so the
+        # remembered language is the only signal there is. It is a starting
+        # point, not a setting: the moment they reply, their language wins.
+        lang_clause = (f" Speak this greeting in {lang}, then follow the "
+                       f"user's own language from their first reply onward."
+                       if lang else "")
+        name_clause = f" Address the user as {name}." if name else ""
 
         # Inject last session context if available — pop removes it so it's never repeated
         last = await asyncio.to_thread(pop_last_session)
@@ -2294,14 +2285,10 @@ class JarvisLive:
                 f" Also briefly and naturally mention that {_when}: {last['summary']}"
             )
 
-        greeting = f"{salutation}, sir. It's {time_str}"
-        greeting += ", and I'm fetching the news now." if want_news else "."
         p1 = (
-            "Speak in English only. Say this exact greeting first, word for word: "
-            f'"{greeting}" '
-            "Do not say 'Hello' before it, do not paraphrase it, and do not replace "
-            "the time-of-day greeting. "
-            f"{session_clause}Keep it to two short sentences maximum. Do not call tools."
+            f"Greet the user warmly, mention it is {time_str}"
+            f"{', and say you are fetching the news now' if want_news else ''}.{session_clause} "
+            f"Keep it to 2 short sentences max. Do not call any tools.{lang_clause}{name_clause}"
         )
 
         # Clear the turn-done event so we can wait for Phase 1 to finish
@@ -2319,6 +2306,9 @@ class JarvisLive:
         # ── Phase 2: fire as soon as Phase 1 audio is done ───────────────────
         async def _deliver_news():
             try:
+                lang_str = (f" Speak in {lang} unless the user has since "
+                            f"spoken another language, in which case use theirs."
+                            if lang else "")
 
                 # Wait for news fetch (already running) and Phase 1 turn-complete
                 # in parallel — whichever takes longer determines the wait time
@@ -2361,7 +2351,7 @@ class JarvisLive:
                 )
                 if not want_news:
                     p2 = (f"[BRIEFING] The user asked for this to be part of their briefing: "
-                          f"{extra} — do it now, using tools if it needs them. Speak in English.")
+                          f"{extra} — do it now, using tools if it needs them.{lang_str}")
                 elif not failed:
                     # Show on UI content panel immediately
                     default_topic = topic == "top world news today"
@@ -2371,7 +2361,7 @@ class JarvisLive:
                     p2 = (
                         f"[BRIEFING] Here are today's news headlines ({topic}):\n{news_text}\n\n"
                         "Pick ONE headline, summarise it in one sentence, then say the full list "
-                        f"is displayed on screen.{no_tools}{extra_clause} Speak in English only."
+                        f"is displayed on screen.{no_tools}{extra_clause}{lang_str}"
                     )
                 else:
                     self.ui.write_log(
@@ -2379,7 +2369,7 @@ class JarvisLive:
                     )
                     p2 = (
                         "News headlines could not be fetched right now. "
-                        f"Let the user know briefly.{extra_clause} Speak in English only."
+                        f"Let the user know briefly.{extra_clause}{lang_str}"
                     )
 
                 await self.session.send_client_content(
