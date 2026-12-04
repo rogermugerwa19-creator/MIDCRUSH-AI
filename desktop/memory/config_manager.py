@@ -167,8 +167,13 @@ def save_voice(voice_name: str) -> None:
 
 
 def get_wake_word_enabled() -> bool:
-    """Whether local wake-word gating is on (assistant sleeps until 'Hey Jarvis')."""
-    return load_api_keys().get("wake_word_enabled", False)
+    """Whether local wake-word gating is on (assistant sleeps until 'Hey Jarvis').
+
+    Privacy-first default: a fresh install listens locally for the wake phrase
+    and does not stream microphone audio until the user wakes the assistant.
+    An explicit saved False still respects a user's choice to disable it.
+    """
+    return load_api_keys().get("wake_word_enabled", True)
 
 
 @_locked
