@@ -2462,25 +2462,13 @@ class MainWindow(QMainWindow):
         return {"ready": ready, "enabled": enabled, "awake": True}
 
     def _refresh_wake_btns(self):
-        if not hasattr(self, '_wake_btn'):
+        """Show wake-word locking as permanently disabled in this build."""
+        if not hasattr(self, "_wake_btn"):
             return
-        st = self._wake_state()
-        _on, _off = btn_css("on"), btn_css("off")
-        self._wake_btn.setEnabled(True)
-        if not st["ready"]:
-            self._wake_btn.setText("⬇  WAKE WORD: DOWNLOAD")
-            self._wake_btn.setStyleSheet(_off)
-            self._wake_sleep_btn.hide()
-        elif st["enabled"]:
-            self._wake_btn.setText("🎙  WAKE WORD: ON")
-            self._wake_btn.setStyleSheet(_on)
-            self._wake_sleep_btn.show()
-            self._wake_sleep_btn.setText("😴  SLEEP NOW" if st["awake"] else "👂  WAKE NOW")
-            self._wake_sleep_btn.setStyleSheet(_off)
-        else:
-            self._wake_btn.setText("🎙  WAKE WORD: OFF")
-            self._wake_btn.setStyleSheet(_off)
-            self._wake_sleep_btn.hide()
+        self._wake_btn.setText("🎙  WAKE WORD: DISABLED")
+        self._wake_btn.setStyleSheet(btn_css("off"))
+        self._wake_btn.setEnabled(False)
+        self._wake_sleep_btn.hide()
 
     def _refresh_talk_btns(self):
         """Repaint the push-to-talk row from the saved setting."""
